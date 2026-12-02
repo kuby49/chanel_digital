@@ -6,7 +6,7 @@ import json
 import time
 from datetime import date
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
@@ -127,13 +127,15 @@ def _bind_subject(graph, config):
             "itemId": settings["pipeline_id"], "workspaceId": settings["workspace_id"], "itemType": "Pipeline",
     } or action["payload"]["jobType"] != "Pipeline"):
         raise ValueError("Demo 3 Activator action does not target its configured Copy pipeline")
-    source["filterSettings"] = {
+    expected_filters = {
         "eventTypes": [{"name": _EVENT}],
         "filters": [
             {"operatorType": "StringBeginsWith", "key": "subject", "values": [f"/{_LANDING}/sales_"]},
             {"operatorType": "StringEndsWith", "key": "subject", "values": [".csv"]},
         ],
     }
+    if source["filterSettings"] != expected_filters:
+        raise ValueError("Demo 3 source filters differ; changing a source requires a newly authored source ID")
     rule = _rule(graph)
     instance = json.loads(rule["instance"])
     bindings = [row for step in instance["steps"] for row in step["rows"]
@@ -141,6 +143,10 @@ def _bind_subject(graph, config):
     if len(bindings) != 1:
         raise ValueError("Expected one Fabric item binding on the Demo 3 rule")
     args = {arg["name"]: arg for arg in bindings[0]["arguments"]}
+    for key, value in {"workspaceId": settings["workspace_id"], "itemId": settings["pipeline_id"],
+                       "itemType": "Pipeline", "jobType": "Pipeline"}.items():
+        if args[key]["value"] != value:
+            raise ValueError(f"Demo 3 invocation has an unexpected {key}")
     if args["fabricJobConnectionDocumentId"]["value"] != action["uniqueIdentifier"]:
         raise ValueError("Demo 3 rule does not reference its pipeline action")
     parameters = args["parameters"]["values"]
@@ -154,8 +160,7 @@ def _bind_subject(graph, config):
     }:
         raise ValueError("Demo 3 Copy must bind sourceSubject to the event's ___subject")
     if subjects != parameters:
-        args["parameters"]["values"] = subjects
-        rule["instance"] = json.dumps(instance)
+        raise ValueError("Demo 3 invocation must pass only sourceSubject")
 
 
 def _trigger(context, enabled):
@@ -199,7 +204,7 @@ def _jobs(context):
         if not isinstance(token, str) or not token:
             raise RuntimeError("Demo 3 pipeline history returned no valid continuation token")
         # Regional continuation hosts are not authorized token destinations.
-        path = jobs_path + "?" + urlencode({"jobType": "Pipeline", "continuationToken": token})
+        path = jobs_path + "?" + urlencode({"jobType": "Pipeline", "continuationToken": unquote(token)})
 
 
 def _drain(context, *, cancel):
@@ -229,7 +234,10 @@ def _drain(context, *, cancel):
 
 
 def _lakehouse_root(settings):
-    return (f"abfss://{UUID(settings['workspace_id'])}@onelake.dfs.fabric.microsoft.com/"
+    import notebookutils
+
+    endpoint = notebookutils.conf.get("trident.onelake.endpoint").removeprefix("https://").rstrip("/")
+    return (f"abfss://{UUID(settings['workspace_id'])}@{endpoint}/"
             f"{UUID(settings['lakehouse_id'])}")
 
 
@@ -270,7 +278,7 @@ def reset(context):
 def start(context):
     """Enable the existing native trigger before the producer publishes sales."""
     _trigger(context, True)
-    # The first two files preceded observed activation after the last enable.
+    # Allow the native event subscription to become active before creating files.
     time.sleep(180)
 
 
@@ -297,55 +305,3 @@ def _wait_for_batches(context):
         if not missing:
             return
         _wait(deadline, f"Demo 3 Copy is missing batches {', '.join(sorted(missing))}; see pipeline run history")
-
-
-def copy_pipeline(config, existing):
-    """Build the one-time pipeline update from the fixed pipeline's exported Copy."""
-    settings = _settings(config)
-
-    def copies(activities):
-        for activity in activities:
-            if activity["type"] == "Copy":
-                yield activity
-            elif activity["type"] == "IfCondition":
-                for branch in ("ifTrueActivities", "ifFalseActivities"):
-                    yield from copies(activity["typeProperties"].get(branch, []))
-
-    found = list(copies(existing["properties"]["activities"]))
-    if len(found) != 1:
-        raise ValueError("Expected one native Copy activity in the fixed Demo 3 pipeline")
-    activity = copy.deepcopy(found[0])
-    activity.update(name="CopyEventFile", dependsOn=[])
-    activity.pop("state", None)
-    activity.pop("onInactiveMarkAs", None)
-    props = activity["typeProperties"]
-    source, sink = props["source"], props["sink"]
-    for endpoint in (source, sink):
-        connection = endpoint["datasetSettings"]["connectionSettings"]["properties"]
-        options = connection["typeProperties"]
-        if (connection["type"] != "Lakehouse" or options["workspaceId"] != settings["workspace_id"]
-                or options["artifactId"] != settings["lakehouse_id"]
-                or connection["externalReferences"]["connection"] != settings["connection_id"]):
-            raise ValueError("Demo 3 Copy does not use the fixed Lakehouse and connection")
-    location = source["datasetSettings"]["typeProperties"]["location"]
-    if (source["type"] != "DelimitedTextSource" or location["type"] != "LakehouseLocation"
-            or location["folderPath"] != _LANDING.removeprefix("Files/")
-            or source["storeSettings"].get("recursive") is not False
-            or any("wildcard" in key.lower() or "filelist" in key.lower()
-                   for section in (source, source["storeSettings"], location) for key in section)
-            or sink["type"] != "LakehouseTableSink"
-            or sink["datasetSettings"]["typeProperties"].get("schema") != "dbo"
-            or sink["datasetSettings"]["typeProperties"].get("table") != "factsales"
-            or props.get("enableStaging") is not False):
-        raise ValueError("Expected exact-file native Lakehouse Copy into dbo.factsales")
-    sink["tableActionOption"] = "Append"
-    sink.pop("upsertSettings", None)
-    sink.pop("keyColumns", None)
-    location["fileName"] = {
-        "type": "Expression", "value": "@last(split(pipeline().parameters.sourceSubject, '/'))",
-    }
-    return {"properties": {
-        "concurrency": 1,
-        "parameters": {"sourceSubject": {"type": "String"}},
-        "activities": [activity],
-    }}

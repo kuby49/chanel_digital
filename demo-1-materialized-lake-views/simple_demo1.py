@@ -37,7 +37,7 @@ def _request(context, method, path, *, body=None, params=None):
 def _root(context):
     demo = context["config"]["demo-1"]
     return (f"/v1/workspaces/{demo['workspace_id']}/lakehouses/{demo['lakehouse_id']}"
-            "/jobs/refreshMaterializedLakeViews")
+            "/jobs/RefreshMaterializedLakeViews")
 
 
 def _schedule(context):
@@ -48,13 +48,19 @@ def _jobs(context):
     path = _root(context) + "/instances"
     rows = []
     token = None
+    seen = set()
     while True:
         page = _request(context, "GET", path,
                         params={"continuationToken": unquote(token)} if token else None)
         rows.extend(page["value"])
         token = page.get("continuationToken")
         if not token:
+            if page.get("continuationUri"):
+                raise RuntimeError("MLV job history omitted its continuation token")
             return rows
+        if token in seen:
+            raise RuntimeError("MLV job history repeated its continuation token")
+        seen.add(token)
 
 
 def _wait_idle(context, *, cancel):
@@ -96,10 +102,13 @@ def _names(context):
 
 
 def _landing(context):
+    import notebookutils
+
     demo = context["config"]["demo-1"]
     if demo["landing_path"] != "Files/incoming/sales":
         raise ValueError("Demo 1 landing_path must be the dedicated Files/incoming/sales folder")
-    return (f"abfss://{demo['workspace_id']}@onelake.dfs.fabric.microsoft.com/"
+    endpoint = notebookutils.conf.get("trident.onelake.endpoint").removeprefix("https://").rstrip("/")
+    return (f"abfss://{demo['workspace_id']}@{endpoint}/"
             f"{demo['lakehouse_id']}/{demo['landing_path']}")
 
 

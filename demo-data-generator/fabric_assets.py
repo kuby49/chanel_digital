@@ -33,15 +33,15 @@ def _definition(content, part_path, format_name=None):
     return definition
 
 
-def _bundle_cell():
+def _bundle_cell(settings):
     files = {}
     for path in [HERE / "simple_data.py", HERE / "simple_run.py",
+                 HERE / "simple_setup.py", HERE / "simple_verify.py",
                  *(HERE.parent / folder / name for folder, name in DEMO_MODULES.items()),
                  HERE.parent / "demo-2-eventhouse" / "eventhouse_core.py"]:
         if not path.is_file():
             raise FileNotFoundError(f"Required demo helper is missing: {path}")
         files[path.name] = base64.b64encode(path.read_bytes()).decode("ascii")
-    settings = json.loads((HERE.parent / "demo-settings.json").read_text(encoding="utf-8"))
     source = [
         "import base64 as _bundle_base64\n",
         "import pathlib as _bundle_pathlib\n",
@@ -57,34 +57,38 @@ def _bundle_cell():
     return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": source}
 
 
-def notebook_definition(workspace_id, lakehouse_id, lakehouse_name, environment_id=None, *, default_lakehouse=None):
+def notebook_definition(workspace_id, lakehouse_id, lakehouse_name, environment_id, *,
+                        settings, setup=False):
     workspace_id, lakehouse_id = _guid(workspace_id), _guid(lakehouse_id)
     if not isinstance(lakehouse_name, str) or not lakehouse_name:
         raise ValueError("Lakehouse name is required")
-    catalog = default_lakehouse or {"workspace_id": workspace_id, "lakehouse_id": lakehouse_id,
-                                    "lakehouse_name": lakehouse_name}
     binding = {
-        "default_lakehouse": _guid(catalog["lakehouse_id"]),
-        "default_lakehouse_name": catalog["lakehouse_name"],
-        "default_lakehouse_workspace_id": _guid(catalog["workspace_id"]),
-        "known_lakehouses": [{"id": _guid(catalog["lakehouse_id"])}],
+        "default_lakehouse": lakehouse_id,
+        "default_lakehouse_name": lakehouse_name,
+        "default_lakehouse_workspace_id": workspace_id,
+        "known_lakehouses": [{"id": lakehouse_id}],
     }
-    if binding["default_lakehouse"] != lakehouse_id:
-        binding["known_lakehouses"].append({"id": lakehouse_id})
     notebook = json.loads((HERE / "notebook.ipynb").read_text(encoding="utf-8"))
     notebook["metadata"].setdefault("trident", {})["lakehouse"] = binding
     notebook["metadata"].setdefault("dependencies", {})["lakehouse"] = binding
-    if environment_id is not None:
-        notebook["metadata"]["dependencies"]["environment"] = {
-            "environmentId": _guid(environment_id), "workspaceId": workspace_id,
-        }
-    notebook["cells"].insert(0, _bundle_cell())
+    notebook["metadata"]["dependencies"]["environment"] = {
+        "environmentId": _guid(environment_id), "workspaceId": workspace_id,
+    }
+    if setup:
+        notebook["cells"][-1]["source"] = [
+            "import notebookutils\n",
+            "from simple_setup import initialize\n",
+            "spark.conf.set('spark.fabric.session.highConcurrency.enabled', 'true')\n",
+            "def get_token(audience):\n",
+            "    aliases = {'https://api.fabric.microsoft.com': 'pbi', 'https://storage.azure.com': 'storage', 'https://kusto.kusto.windows.net': 'kusto'}\n",
+            "    return notebookutils.credentials.getToken(aliases.get(audience.rstrip('/'), audience))\n",
+            "initialize({'config': _demo_settings, 'spark': spark, 'get_token': get_token})\n",
+        ]
+    notebook["cells"].insert(0, _bundle_cell(settings))
     return _definition(notebook, "notebook-content.ipynb", "ipynb")
 
 
-def pipeline_definition(workspace_id, notebook_id, *, native_profile=None, measured_duration_seconds=None):
-    if native_profile is not None or measured_duration_seconds is not None:
-        raise ValueError("Legacy producer profiles are not supported by the reset-and-run pipeline")
+def pipeline_definition(workspace_id, notebook_id):
     workspace_id, notebook_id = _guid(workspace_id), _guid(notebook_id)
     pipeline = json.loads((HERE / "pipeline-content.json").read_text(encoding="utf-8"))
     activity = pipeline["properties"]["activities"][0]
@@ -100,12 +104,14 @@ def main():
     parser.add_argument("--lakehouse-name")
     parser.add_argument("--environment-id")
     parser.add_argument("--notebook-id")
+    parser.add_argument("--settings", type=Path, required=True,
+                        help="Generated, untracked deployment settings")
     args = parser.parse_args()
     if args.kind == "notebook":
-        settings = json.loads((HERE.parent / "demo-settings.json").read_text(encoding="utf-8"))
+        settings = json.loads(args.settings.read_text(encoding="utf-8"))
         definition = notebook_definition(args.workspace_id, args.lakehouse_id, args.lakehouse_name,
                                          args.environment_id,
-                                         default_lakehouse=settings["shared"]["notebook_default_lakehouse"])
+                                         settings=settings)
     else:
         definition = pipeline_definition(args.workspace_id, args.notebook_id)
     print(json.dumps({"definition": definition}))

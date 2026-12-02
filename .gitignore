@@ -1,3 +1,6 @@
 .deployment-state/
 __pycache__/
 *.py[cod]
+.deployment/
+deployment-config.json
+demo-settings.json

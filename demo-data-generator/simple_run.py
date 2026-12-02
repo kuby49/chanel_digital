@@ -3,7 +3,7 @@
 import time
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from uuid import UUID
 
@@ -45,7 +45,7 @@ def stop_previous_producer(context, pipeline_run_id):
                 if token in seen_tokens:
                     raise RuntimeError("Notebook job history repeated its continuation token")
                 seen_tokens.add(token)
-                url = jobs_url + "?" + urlencode({"continuationToken": token})
+                url = jobs_url + "?" + urlencode({"continuationToken": unquote(token)})
             elif page.get("continuationUri"):
                 raise RuntimeError("Notebook job history omitted its continuation token")
             else:
@@ -201,6 +201,8 @@ def run(context, modules, *, send=upload, sleep=time.sleep):
             (demo1["silver_schema"], demo1["silver_view"]),
         ])
         refresh_sql_metadata(context, "demo-3", [("dbo", "factsales")])
+        from simple_verify import verify
+        verify(context)
     except Exception as error:
         try:
             _stop_all(context, modules, True)

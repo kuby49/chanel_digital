@@ -49,14 +49,13 @@ def _fabric(context, method, path, body=None):
 
 
 def _restore_dimensions(context):
+    import notebookutils
     from simple_data import dimensions
 
     demo = context["config"]["demo-2"]
     spark = context["spark"]
-    root = (
-        f"abfss://{demo['workspace_id']}@onelake.dfs.fabric.microsoft.com/"
-        f"{demo['lakehouse_id']}/Tables"
-    )
+    endpoint = notebookutils.conf.get("trident.onelake.endpoint").removeprefix("https://").rstrip("/")
+    root = f"abfss://{demo['workspace_id']}@{endpoint}/{demo['lakehouse_id']}/Tables"
     schemas = {
         "DimDate": "Date DATE, Year INT, MonthNumber INT, MonthName STRING",
         "DimProduct": "ProductID INT, ProductName STRING, ProductCategory STRING",
@@ -139,6 +138,8 @@ def submit_batch(context, csv_bytes):
 
 
 def _show_results(context, client):
+    import notebookutils
+
     demo = context["config"]["demo-2"]
     table = identifier(demo["sales_table"], "sales table")
     result = _checked(client.execute_query(demo["kql_database_name"], f"{table} | take 10"))
@@ -146,10 +147,8 @@ def _show_results(context, client):
     for row in result.primary_results[0]:
         print(row)
 
-    root = (
-        f"abfss://{demo['workspace_id']}@onelake.dfs.fabric.microsoft.com/"
-        f"{demo['lakehouse_id']}/Tables"
-    )
+    endpoint = notebookutils.conf.get("trident.onelake.endpoint").removeprefix("https://").rstrip("/")
+    root = f"abfss://{demo['workspace_id']}@{endpoint}/{demo['lakehouse_id']}/Tables"
     shortcut = identifier(demo["shortcut_name"], "shortcut")
     query = f"""
         SELECT f.SalesLineID, f.BatchID, f.SaleTimestamp,
